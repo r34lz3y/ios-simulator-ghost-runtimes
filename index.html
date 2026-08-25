@@ -1,0 +1,613 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Ghost Runtimes: iOS Simulator Volumes That Won't Stay Deleted (macOS, No Xcode) — Root Cause &amp; Fix</title>
+<meta name="description" content="macOS Cryptex-mounted iOS Simulator runtime volumes keep remounting after deletion and restart, even with no Xcode installed. Root cause: a MobileAsset system cache under /System/Library/AssetsV2. Full diagnosis and fix.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Orbitron:wght@500;700;900&family=Chakra+Petch:wght@400;500;600;700&family=Share+Tech+Mono&display=swap" rel="stylesheet">
+<style>
+  :root{
+    --bg:#03060d;
+    --bg-panel:#060c18;
+    --bg-panel-2:#081020;
+    --grid-line:rgba(0,246,255,.10);
+    --grid-line-strong:rgba(0,246,255,.22);
+    --cyan:#00f6ff;
+    --cyan-soft:#7fe9f0;
+    --cyan-dim:#0aa8b8;
+    --amber:#ff8a00;
+    --amber-soft:#ffcf9c;
+    --white:#e7fbff;
+    --text-dim:#7fa3ac;
+    --text-dimmer:#4d6b73;
+    --line:#123039;
+    --radius:2px;
+  }
+  *{box-sizing:border-box;}
+  html{scroll-behavior:smooth;}
+  body{
+    margin:0;
+    background:var(--bg);
+    color:var(--white);
+    font-family:'Chakra Petch',sans-serif;
+    line-height:1.6;
+    -webkit-font-smoothing:antialiased;
+  }
+  ::selection{background:var(--cyan);color:#00161a;}
+
+  /* ---------- ambient grid backdrop ---------- */
+  .grid-backdrop{
+    position:fixed;
+    inset:0;
+    z-index:-2;
+    background-image:
+      linear-gradient(var(--grid-line) 1px, transparent 1px),
+      linear-gradient(90deg, var(--grid-line) 1px, transparent 1px);
+    background-size:42px 42px;
+    mask-image:radial-gradient(ellipse 90% 70% at 50% 0%, #000 40%, transparent 90%);
+  }
+  .scanline{
+    position:fixed;
+    inset:0;
+    z-index:-1;
+    pointer-events:none;
+    background:repeating-linear-gradient(
+      to bottom,
+      rgba(0,246,255,.025) 0px,
+      rgba(0,246,255,.025) 1px,
+      transparent 1px,
+      transparent 3px
+    );
+  }
+
+  a{color:var(--cyan-soft);text-decoration:none;border-bottom:1px solid rgba(127,233,240,.35);}
+  a:hover{color:var(--cyan);border-color:var(--cyan);}
+
+  code, pre, .mono{
+    font-family:'Share Tech Mono',monospace;
+  }
+
+  h1,h2,h3{
+    font-family:'Orbitron',sans-serif;
+    letter-spacing:.04em;
+    margin:0 0 .5em;
+  }
+
+  .wrap{max-width:880px;margin:0 auto;padding:0 24px;}
+
+  /* ---------- top status strip ---------- */
+  .statusbar{
+    border-bottom:1px solid var(--line);
+    background:linear-gradient(180deg, rgba(0,246,255,.04), transparent);
+    font-family:'Share Tech Mono',monospace;
+    font-size:.72rem;
+    letter-spacing:.12em;
+    color:var(--text-dim);
+    padding:10px 0;
+  }
+  .statusbar .wrap{display:flex;justify-content:space-between;flex-wrap:wrap;gap:8px;}
+  .statusbar .dot{color:var(--amber);}
+
+  /* ---------- hero / banner ---------- */
+  .hero{
+    position:relative;
+    padding:88px 0 76px;
+    overflow:hidden;
+    border-bottom:1px solid var(--line);
+  }
+  .hero::before{
+    content:"";
+    position:absolute;
+    left:0;right:0;bottom:0;
+    height:220px;
+    background:
+      linear-gradient(var(--bg) 0%, transparent 60%),
+      repeating-linear-gradient(90deg, var(--grid-line-strong) 0 1px, transparent 1px 64px);
+    transform:perspective(320px) rotateX(58deg);
+    transform-origin:bottom;
+    opacity:.9;
+  }
+  .hero::after{
+    content:"";
+    position:absolute;
+    left:50%;top:20%;
+    width:640px;height:640px;
+    transform:translateX(-50%);
+    background:radial-gradient(circle, rgba(0,246,255,.16), transparent 68%);
+    filter:blur(4px);
+    pointer-events:none;
+  }
+  .hero-inner{position:relative;z-index:1;}
+  .eyebrow{
+    display:inline-flex;
+    align-items:center;
+    gap:10px;
+    font-family:'Share Tech Mono',monospace;
+    font-size:.72rem;
+    letter-spacing:.22em;
+    text-transform:uppercase;
+    color:var(--amber-soft);
+    border:1px solid rgba(255,138,0,.4);
+    padding:6px 14px;
+    border-radius:100px;
+    background:rgba(255,138,0,.06);
+    margin-bottom:28px;
+  }
+  .eyebrow .pulse{
+    width:7px;height:7px;border-radius:50%;
+    background:var(--amber);
+    box-shadow:0 0 8px 2px var(--amber);
+    animation:pulse 1.6s ease-in-out infinite;
+  }
+  @keyframes pulse{
+    0%,100%{opacity:1;}
+    50%{opacity:.25;}
+  }
+  h1.title{
+    font-size:clamp(2rem, 5vw, 3.2rem);
+    font-weight:900;
+    color:var(--white);
+    text-shadow:0 0 18px rgba(0,246,255,.55), 0 0 46px rgba(0,246,255,.22);
+    max-width:14ch;
+  }
+  h1.title .accent{color:var(--cyan);}
+  .subtitle{
+    font-size:1.08rem;
+    color:var(--text-dim);
+    max-width:60ch;
+    margin-top:18px;
+  }
+  .subtitle .mono{color:var(--cyan-soft);}
+
+  .badge-row{
+    display:flex;
+    flex-wrap:wrap;
+    gap:10px;
+    margin-top:34px;
+  }
+  .badge{
+    font-family:'Share Tech Mono',monospace;
+    font-size:.7rem;
+    letter-spacing:.1em;
+    text-transform:uppercase;
+    padding:7px 12px;
+    border:1px solid var(--line);
+    color:var(--text-dim);
+    border-radius:100px;
+    background:var(--bg-panel);
+  }
+  .badge.resolved{
+    color:#08211f;
+    background:var(--cyan);
+    border-color:var(--cyan);
+    font-weight:700;
+    box-shadow:0 0 16px rgba(0,246,255,.45);
+  }
+
+  /* ---------- section shell ---------- */
+  section{padding:64px 0;border-bottom:1px solid var(--line);}
+  section:last-of-type{border-bottom:none;}
+  .kicker{
+    font-family:'Share Tech Mono',monospace;
+    font-size:.72rem;
+    letter-spacing:.22em;
+    text-transform:uppercase;
+    color:var(--cyan-dim);
+    margin-bottom:14px;
+  }
+  .kicker::before{content:"// ";color:var(--text-dimmer);}
+  h2{font-size:1.5rem;color:var(--white);}
+  p{color:#c7e9ee;}
+  .lede{font-size:1.05rem;color:var(--text-dim);}
+
+  /* ---------- environment table ---------- */
+  .specs{
+    display:grid;
+    grid-template-columns:1fr 1fr;
+    gap:1px;
+    background:var(--line);
+    border:1px solid var(--line);
+    margin-top:24px;
+    font-family:'Share Tech Mono',monospace;
+    font-size:.85rem;
+  }
+  .specs .row{display:contents;}
+  .specs .k, .specs .v{
+    background:var(--bg-panel);
+    padding:12px 16px;
+  }
+  .specs .k{color:var(--text-dim);}
+  .specs .v{color:var(--cyan-soft);}
+  @media (max-width:600px){
+    .specs{grid-template-columns:1fr;}
+    .specs .k{padding-bottom:2px;}
+    .specs .v{padding-top:2px;padding-bottom:16px;}
+  }
+
+  /* ---------- symptom callout ---------- */
+  .callout{
+    border-left:2px solid var(--amber);
+    background:linear-gradient(90deg, rgba(255,138,0,.08), transparent 60%);
+    padding:18px 22px;
+    margin-top:24px;
+  }
+  .callout .label{
+    font-family:'Share Tech Mono',monospace;
+    font-size:.7rem;
+    letter-spacing:.18em;
+    text-transform:uppercase;
+    color:var(--amber-soft);
+    margin-bottom:8px;
+  }
+
+  /* ---------- diagnostic trail ---------- */
+  .trail{
+    margin-top:32px;
+    position:relative;
+    padding-left:28px;
+  }
+  .trail::before{
+    content:"";
+    position:absolute;
+    left:6px;top:6px;bottom:6px;
+    width:1px;
+    background:linear-gradient(var(--cyan-dim), var(--line) 90%);
+  }
+  .trail-item{
+    position:relative;
+    padding-bottom:26px;
+  }
+  .trail-item:last-child{padding-bottom:0;}
+  .trail-item::before{
+    content:"";
+    position:absolute;
+    left:-28px;top:4px;
+    width:9px;height:9px;
+    border-radius:50%;
+    background:var(--bg);
+    border:2px solid var(--cyan-dim);
+  }
+  .trail-item.deadend::before{border-color:var(--text-dimmer);}
+  .trail-item.root::before{
+    border-color:var(--amber);
+    background:var(--amber);
+    box-shadow:0 0 10px 2px rgba(255,138,0,.7);
+  }
+  .trail-item h3{
+    font-family:'Share Tech Mono',monospace;
+    font-size:.92rem;
+    letter-spacing:.03em;
+    color:var(--white);
+    margin-bottom:4px;
+  }
+  .trail-item.deadend h3{color:var(--text-dim);}
+  .trail-item.root h3{color:var(--amber-soft);}
+  .tag{
+    display:inline-block;
+    font-family:'Share Tech Mono',monospace;
+    font-size:.62rem;
+    letter-spacing:.14em;
+    text-transform:uppercase;
+    padding:2px 8px;
+    border-radius:100px;
+    margin-left:10px;
+    vertical-align:middle;
+  }
+  .tag.deadend{color:var(--text-dimmer);border:1px solid var(--text-dimmer);}
+  .tag.root{color:var(--amber);border:1px solid var(--amber);}
+  .trail-item p{margin:0;font-size:.94rem;color:var(--text-dim);}
+
+  /* ---------- root cause panel ---------- */
+  .rootcause{
+    margin-top:36px;
+    border:1px solid rgba(255,138,0,.5);
+    background:radial-gradient(ellipse at top left, rgba(255,138,0,.08), var(--bg-panel-2) 60%);
+    padding:28px;
+    box-shadow:0 0 40px rgba(255,138,0,.08);
+  }
+  .rootcause .label{
+    font-family:'Share Tech Mono',monospace;
+    font-size:.72rem;
+    letter-spacing:.2em;
+    text-transform:uppercase;
+    color:var(--amber);
+    margin-bottom:10px;
+  }
+  .rootcause .path{
+    display:block;
+    font-family:'Share Tech Mono',monospace;
+    font-size:.88rem;
+    color:var(--amber-soft);
+    background:#0a0704;
+    border:1px solid rgba(255,138,0,.25);
+    padding:10px 14px;
+    margin:14px 0;
+    overflow-x:auto;
+  }
+
+  /* ---------- code blocks ---------- */
+  .step{margin-top:28px;}
+  .step-head{
+    display:flex;
+    align-items:center;
+    gap:12px;
+    margin-bottom:10px;
+  }
+  .step-num{
+    font-family:'Orbitron',sans-serif;
+    font-size:.85rem;
+    color:var(--bg);
+    background:var(--cyan);
+    width:26px;height:26px;
+    display:flex;align-items:center;justify-content:center;
+    border-radius:50%;
+    flex:none;
+    box-shadow:0 0 10px rgba(0,246,255,.5);
+  }
+  .step-title{
+    font-family:'Share Tech Mono',monospace;
+    color:var(--white);
+    font-size:.95rem;
+  }
+  pre.code{
+    background:#020508;
+    border:1px solid var(--line);
+    border-left:2px solid var(--cyan-dim);
+    padding:16px 18px;
+    overflow-x:auto;
+    font-size:.86rem;
+    color:var(--cyan-soft);
+    margin:0;
+  }
+  pre.code .c{color:var(--text-dimmer);}
+
+  .verify{
+    margin-top:24px;
+    padding:16px 20px;
+    border:1px dashed rgba(0,246,255,.3);
+    color:var(--text-dim);
+    font-size:.92rem;
+  }
+  .verify strong{color:var(--cyan-soft);}
+
+  /* ---------- claude callout ---------- */
+  .claude-note{
+    margin-top:40px;
+    display:flex;
+    gap:16px;
+    align-items:flex-start;
+    padding:22px;
+    border:1px solid var(--line);
+    background:var(--bg-panel);
+    position:relative;
+  }
+  .claude-note::before{
+    content:"";
+    position:absolute;
+    left:0;top:0;bottom:0;
+    width:2px;
+    background:linear-gradient(var(--cyan), transparent);
+  }
+  .claude-node{
+    flex:none;
+    width:38px;height:38px;
+    border-radius:50%;
+    border:1px solid var(--cyan-dim);
+    display:flex;align-items:center;justify-content:center;
+    font-family:'Orbitron',sans-serif;
+    font-size:.8rem;
+    color:var(--cyan);
+    box-shadow:0 0 12px rgba(0,246,255,.35);
+  }
+  .claude-note p{margin:0;font-size:.94rem;color:var(--text-dim);}
+  .claude-note strong{color:var(--white);}
+
+  /* ---------- footer ---------- */
+  footer{
+    padding:40px 0 60px;
+    text-align:center;
+    font-family:'Share Tech Mono',monospace;
+    font-size:.72rem;
+    letter-spacing:.1em;
+    color:var(--text-dimmer);
+  }
+  footer .line{
+    width:120px;height:1px;
+    background:linear-gradient(90deg, transparent, var(--cyan-dim), transparent);
+    margin:0 auto 20px;
+  }
+
+  ul.plain{margin:14px 0 0;padding-left:20px;color:#c7e9ee;}
+  ul.plain li{margin-bottom:6px;}
+</style>
+</head>
+<body>
+
+<div class="grid-backdrop"></div>
+<div class="scanline"></div>
+
+<div class="statusbar">
+  <div class="wrap">
+    <span><span class="dot">●</span> STATUS: RESOLVED</span>
+    <span>PLATFORM: MACOS · APPLE SILICON</span>
+    <span>SUBSYSTEM: CORESIMULATOR / MOBILEASSET</span>
+  </div>
+</div>
+
+<header class="hero">
+  <div class="wrap hero-inner">
+    <div class="eyebrow"><span class="pulse"></span> INCIDENT LOG // DERESOLVED</div>
+    <h1 class="title">Ghost <span class="accent">Runtimes</span></h1>
+    <p class="subtitle">
+      iOS Simulator volumes kept remounting on a Mac with <span class="mono">no Xcode installed</span> —
+      surviving <span class="mono">rm -rf</span>, forced <span class="mono">hdiutil detach</span>, and full restarts.
+      Here's the actual system component responsible, and the exact fix.
+    </p>
+    <div class="badge-row">
+      <span class="badge resolved">✓ Root cause identified</span>
+      <span class="badge">macOS · CoreSimulator</span>
+      <span class="badge">No Xcode.app present</span>
+      <span class="badge">Apple Silicon Mac mini</span>
+    </div>
+  </div>
+</header>
+
+<main class="wrap">
+
+  <section id="symptom">
+    <div class="kicker">The Grid</div>
+    <h2>The symptom</h2>
+    <p class="lede">Disk Utility showed phantom "iOS Simulator" volumes and bundles that would not stay deleted.</p>
+    <p>
+      Disk Utility listed multiple mounted volumes — <em>iOS 18.3.1 Simulator Bundle</em>, <em>iOS 18.3.1 Simulator</em>,
+      <em>iOS 18.1 Simulator Bundle</em>, <em>iOS 18.1 Simulator</em> — each several gigabytes, all read-only,
+      all backed by disk images under <span class="mono">/Library/Developer/CoreSimulator</span>. Deleting the
+      files, force-detaching the disk images, even wiping the containing folders — none of it held. After every
+      restart, the exact same volumes remounted, sometimes under new disk numbers, as if nothing had happened.
+    </p>
+    <div class="callout">
+      <div class="label">The part that made this hard</div>
+      <p style="margin:0;">There was no Xcode.app anywhere on the machine — only the Command Line Tools. Normally
+      these runtimes are something Xcode downloads and manages. With Xcode absent, there was no obvious owner
+      for the data, no <span class="mono">simctl</span> binary to query it, and no visible reason it should be
+      regenerating itself at all.</p>
+    </div>
+
+    <div class="specs">
+      <div class="row"><div class="k">Machine</div><div class="v">Mac mini, Apple Silicon</div></div>
+      <div class="row"><div class="k">Dev tools present</div><div class="v">Command Line Tools only (no Xcode.app)</div></div>
+      <div class="row"><div class="k">Runtimes involved</div><div class="v">iOS 18.1 (build 22B81), iOS 18.3 (build 22D8075)</div></div>
+      <div class="row"><div class="k">Reported size</div><div class="v">~18–19 GB per runtime, ~37 GB total</div></div>
+      <div class="row"><div class="k">Persisted through</div><div class="v"><span class="mono">rm -rf</span>, forced unmount, full restart</div></div>
+    </div>
+  </section>
+
+  <section id="trail">
+    <div class="kicker">Trace Path</div>
+    <h2>The diagnostic trail</h2>
+    <p class="lede">A user program derezzes when it stops matching its source. Every one of these fixed a
+    symptom but not the cause — kept here so this page turns up for anyone hitting the same dead ends.</p>
+
+    <div class="trail">
+      <div class="trail-item deadend">
+        <h3>Delete via Xcode → Platforms <span class="tag deadend">no effect</span></h3>
+        <p>Not applicable — no Xcode.app was installed on this machine, so there was no Platforms pane to use.</p>
+      </div>
+      <div class="trail-item deadend">
+        <h3>xcrun simctl <span class="tag deadend">unavailable</span></h3>
+        <p><span class="mono">simctl</span> ships with full Xcode, not the Command Line Tools — not usable here.</p>
+      </div>
+      <div class="trail-item deadend">
+        <h3>rm -rf on CoreSimulator/Images and /Caches <span class="tag deadend">reverted on reboot</span></h3>
+        <p>Cleared user-level caches successfully, but the system-level Cryptex volumes were untouched and remounted anyway.</p>
+      </div>
+      <div class="trail-item deadend">
+        <h3>Force-detach + delete the Cryptex bundle folders <span class="tag deadend">reverted on reboot</span></h3>
+        <p>Worked in the moment — <span class="mono">hdiutil detach -force</span> plus <span class="mono">sudo rm -rf</span> on
+        <span class="mono">/Library/Developer/CoreSimulator/Cryptex/Images/bundle/*</span> and
+        <span class="mono">/Volumes/*</span> fully emptied the folders. They repopulated with fresh timestamps after the next restart.</p>
+      </div>
+      <div class="trail-item deadend">
+        <h3>Stop com.apple.CoreSimulator.simdiskimaged <span class="tag deadend">not the source</span></h3>
+        <p>Booted the daemon out cleanly, confirmed it stayed down — the volumes still came back, so this daemon was a
+        symptom of the mounting, not the source of the data.</p>
+      </div>
+      <div class="trail-item deadend">
+        <h3>System Settings → General → Storage → Developer <span class="tag deadend">not the source</span></h3>
+        <p>Removed both runtimes through Apple's own storage-management UI. Still returned after restart.</p>
+      </div>
+      <div class="trail-item deadend">
+        <h3>Checked pkgutil receipts / softwareupdate history <span class="tag deadend">empty</span></h3>
+        <p>No matching package receipts — these were not installed as a standalone software update component.</p>
+      </div>
+      <div class="trail-item">
+        <h3>Read /Library/Developer/CoreSimulator/Images/images.plist <span class="tag" style="color:var(--cyan);border:1px solid var(--cyan-dim);">the lead</span></h3>
+        <p>This registry file is what CoreSimulatorService actually reads to know a runtime "exists." Each entry
+        pointed to a <span class="mono">sourceParentBundleImageURL</span> — a completely different location than
+        anything deleted so far.</p>
+      </div>
+      <div class="trail-item root">
+        <h3>Located the real source under /System/Library/AssetsV2 <span class="tag root">root cause</span></h3>
+        <p>The <span class="mono">sourceParentBundleImageURL</span> in both registry entries pointed to
+        <span class="mono">com_apple_MobileAsset_iOSSimulatorRuntime</span> — Apple's system asset cache, ~17 GB,
+        owned by the OS's own asset-delivery subsystem rather than by Xcode or any developer tool.</p>
+      </div>
+    </div>
+
+    <div class="rootcause">
+      <div class="label">⬤ Root cause</div>
+      <p style="margin:0;color:var(--white);">
+        The simulator runtimes were registered as <strong>system MobileAssets</strong>, not Xcode-managed downloads.
+        Every deletion up to this point removed a <em>derived copy</em>. On every boot, CoreSimulatorService checked
+        its registry, saw the asset was still marked "installed," and re-extracted fresh copies from the untouched
+        master.
+      </p>
+      <span class="path">/System/Library/AssetsV2/com_apple_MobileAsset_iOSSimulatorRuntime/</span>
+      <p style="margin:0;">
+        This is almost certainly a holdover from Xcode having been installed on this machine at some point in the
+        past and later removed — MobileAsset registrations are tracked independently of Xcode.app itself, so
+        uninstalling Xcode doesn't deregister them.
+      </p>
+    </div>
+  </section>
+
+  <section id="fix">
+    <div class="kicker">Derez Sequence</div>
+    <h2>The fix</h2>
+    <p class="lede">Four commands, run in order. This removes the actual master asset, not just its copies.</p>
+
+    <div class="step">
+      <div class="step-head"><span class="step-num">1</span><span class="step-title">Remove the master asset</span></div>
+      <pre class="code">sudo rm -rf "/System/Library/AssetsV2/com_apple_MobileAsset_iOSSimulatorRuntime"</pre>
+    </div>
+
+    <div class="step">
+      <div class="step-head"><span class="step-num">2</span><span class="step-title">Clear the CoreSimulator registry and derived copies</span></div>
+      <pre class="code">sudo rm -f /Library/Developer/CoreSimulator/Images/images.plist
+sudo rm -rf /Library/Developer/CoreSimulator/Cryptex/Images/bundle/*
+sudo rm -rf /Library/Developer/CoreSimulator/Volumes/*</pre>
+    </div>
+
+    <div class="step">
+      <div class="step-head"><span class="step-num">3</span><span class="step-title">Remove the orphaned auto-generated simulator devices</span></div>
+      <pre class="code">rm -rf ~/Library/Developer/CoreSimulator/Devices/*</pre>
+      <p style="margin-top:8px;font-size:.88rem;color:var(--text-dim);">
+        These carried <span class="mono">runtimePolicy: "System"</span> — CoreSimulatorService's own default
+        device set, one per model per installed runtime — not anything created manually.
+      </p>
+    </div>
+
+    <div class="step">
+      <div class="step-head"><span class="step-num">4</span><span class="step-title">Restart the mounting service, then reboot</span></div>
+      <pre class="code">sudo launchctl kickstart -k system/com.apple.CoreSimulator.simdiskimaged</pre>
+    </div>
+
+    <div class="verify">
+      <strong>Verify after restart:</strong> <span class="mono">diskutil list | grep -i sim</span> should return nothing.
+      Confirmed clean on both counts — no remounted volumes, no regenerated bundle folders.
+    </div>
+  </section>
+
+  <section id="claude">
+    <div class="claude-note">
+      <div class="claude-node">AI</div>
+      <p>
+        <strong>Claude (Anthropic)</strong> was used throughout this investigation to work through each dead end,
+        interpret <span class="mono">images.plist</span>, and trace <span class="mono">sourceParentBundleImageURL</span>
+        back to the MobileAsset cache that turned out to be the actual root cause.
+      </p>
+    </div>
+  </section>
+
+</main>
+
+<footer>
+  <div class="line"></div>
+  END OF LINE
+</footer>
+
+</body>
+</html>
